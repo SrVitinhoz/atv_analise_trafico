@@ -1,97 +1,66 @@
-from __future__ import annotations
 import re
 import csv
 import argparse
-from collections import defaultdict, deque
-from typing import Dict, Deque, Tuple, Set
-
-
-# Regex para capturar timestamp e pares IP:porta (IPv4)
-# Exemplo de linha esperada:
-# 0.000000 IP 10.0.0.5.12345 > 192.168.1.2.80: S ...
-LINE_RE = re.compile(r"^(?P<ts>\d+\.\d+)\s+IP\s+(?P<src_ip>(?:\d{1,3}\.){3}\d{1,3})\.(?P<src_port>\d+)\s+>\s+(?P<dst_ip>(?:\d{1,3}\.){3}\d{1,3})\.(?P<dst_port>\d+)")
-
-
-
+from collections import defaultdict
 
 def parse_line(line: str):
-"""retorna (timestamp: float, src_ip: str, dst_port: int) ou None se nao casar"""
-m = LINE_RE.search(line)
-if not m:
-return None
-ts = float(m.group('ts'))
-src_ip = m.group('src_ip')
-dst_port = int(m.group('dst_port'))
-return ts, src_ip, dst_port
+    """
+    Retorna (timestamp: float, src_ip: str, dst_port: int) 
+    ou None se a linha não casar com o padrão.
+    """
+    m = re.match(
+        r"^(\d+\.\d+)\s+([\d\.]+)\.\d+\s+>\s+([\d\.]+)\.(\d+):",
+        line
+    )
+    if m:
+        timestamp = float(m.group(1))
+        src_ip = m.group(2)
+        dst_port = int(m.group(4))
+        return timestamp, src_ip, dst_port
+    return None
 
 
+def analisar_trafego(input_file: str, output_file: str):
+    eventos_por_ip = defaultdict(list)
 
+    # Lê cada linha do arquivo e extrai informações
+    with open(input_file, "r") as f:
+        for line in f:
+            parsed = parse_line(line)
+            if parsed:
+                timestamp, src_ip, dst_port = parsed
+                eventos_por_ip[src_ip].append((timestamp, dst_port))
 
-def analyze(input_path: str, output_path: str) -> None:
-"""analisa o arquivo de trafego e escreve o CSV de relatorio."""
-# contadores simples
-total_events: Dict[str, int] = defaultdict(int)
-# para cada IP: deque de (timestamp, dst_port) ordenados por leitura
-history: Dict[str, Deque[Tuple[float, int]]] = defaultdict(deque)
-detected_scan: Dict[str, bool] = defaultdict(bool)
+    # Gera relatório
+    with open(output_file, "w", newline="") as csvfile:
+        writer = csv.writer(csvfile)
+        writer.writerow(["IP", "Total_Eventos", "Detectado_PortScan"])
 
+        for ip, eventos in eventos_por_ip.items():
+            total_eventos = len(eventos)
+            detectado_portscan = "Não"
 
-with open(input_path, 'r', encoding='utf-8', errors='ignore') as f:
-for line_no, line in enumerate(f, start=1):
-parsed = parse_line(line)
-if parsed is None:
-# pula linhas que não batem com o padrao
-continue
-ts, src_ip, dst_port = parsed
+            # Verifica se houve mais de 10 portas diferentes em até 60s
+            portas = set()
+            inicio = eventos[0][0]
 
+            for timestamp, dst_port in eventos:
+                portas.add(dst_port)
+                if (timestamp - inicio) <= 60 and len(portas) > 10:
+                    detectado_portscan = "Sim"
+                    break
 
-total_events[src_ip] += 1
-
-
-if detected_scan[src_ip]:
-# ja detectado; ainda contabilizamos eventos, mas nao precisamos re-check
-history[src_ip].append((ts, dst_port))
-continue
-
-
-dq = history[src_ip]
-dq.append((ts, dst_port))
-
-
-# remove entradas antigas (maior que 60s da janela atual)
-cutoff = ts - 60.0
-while dq and dq[0][0] < cutoff:
-dq.popleft()
-
-
-# conta portas distintas na janela atual
-distinct_ports: Set[int] = set(port for (_t, port) in dq)
-if len(distinct_ports) > 10:
-detected_scan[src_ip] = True
-
-
-# escreve CSV
-with open(output_path, 'w', newline='', encoding='utf-8') as csvfile:
-writer = csv.writer(csvfile)
-writer.writerow(['IP', 'Total_Eventos', 'Detectado_PortScan'])
-for ip in sorted(total_events.keys(), key=lambda s: tuple(map(int, s.split('.')))):
-writer.writerow([ip, total_events[ip], 'Sim' if detected_scan[ip] else 'Não'])
-
-
+            writer.writerow([ip, total_eventos, detectado_portscan])
 
 
 def main():
-parser = argparse.ArgumentParser(description='Analisa trafego TCP/IP e detecta port scan.')
-parser.add_argument('--input', '-i', default='trafego.txt', help='arquivo de entrada (tcpdump)')
-parser.add_argument('--output', '-o', default='relatorio.csv', help='arquivo CSV de saída')
-args = parser.parse_args()
+    parser = argparse.ArgumentParser(description="Analisador de tráfego de rede")
+    parser.add_argument("--input", required=True, help="Arquivo de entrada (trafego.txt)")
+    parser.add_argument("--output", required=True, help="Arquivo de saída (relatorio.csv)")
+    args = parser.parse_args()
+
+    analisar_trafego(args.input, args.output)
 
 
-analyze(args.input, args.output)
-print(f"Análise finalizada. Relatório gravado em: {args.output}")
-
-
-
-
-if __name__ == '__main__':
-main()
+if __name__ == "__main__":
+    main()
